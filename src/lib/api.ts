@@ -330,6 +330,15 @@ export interface AssistantTurn {
   content: string
 }
 
+export interface AssistantRouting {
+  id: string
+  policyVersion: string
+  mode: 'auto' | 'manual'
+  taskClass: string
+  riskLevel: string
+  chosenModel: string
+}
+
 /** A change the assistant PREPARED for the operator to confirm. The chat turn only
  *  ever proposes; the operator taps Confirm and the page posts {verb, params} to
  *  /assistant/confirm — the single write path. `summary` is the plain-English line
@@ -1097,6 +1106,9 @@ export interface Proposal {
    *  public page. Null until then; OpenLevel never forges or pre-fills it. */
   signer_name: string | null
   signed_at: string | null
+  public_token_version: number
+  /** Authenticated operator-only bearer link; never returned by the public route. */
+  public_url: string | null
   created_at: string
   updated_at: string
 }
@@ -2062,10 +2074,10 @@ export const api = {
   // message; get back the assistant's reply AND any changes it PREPARED for the
   // operator to confirm (proposals). The send itself never mutates the CRM. 501
   // when no Claude client is configured server-side.
-  assistantSend: (loc: string, history: AssistantTurn[], message: string) =>
-    req<{ reply: string; proposals: ProposedAction[] }>(`/loc/${loc}/assistant/messages`, {
+  assistantSend: (loc: string, history: AssistantTurn[], message: string, model: string) =>
+    req<{ reply: string; proposals: ProposedAction[]; routing: AssistantRouting }>(`/loc/${loc}/assistant/messages`, {
       method: 'POST',
-      body: JSON.stringify({ history, message }),
+      body: JSON.stringify({ history, message, model }),
     }),
 
   // Perform ONE prepared change — the single write path of the whole assistant. The

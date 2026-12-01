@@ -10,7 +10,7 @@ function harness(db: FakeDatabase, locationId = 'locA') {
     c.set('locationId', locationId)
     await next()
   })
-  app.route('/', proposalsRoute({ db }))
+  app.route('/', proposalsRoute({ db, linkSecret: 'test-proposal-secret' }))
   return app
 }
 

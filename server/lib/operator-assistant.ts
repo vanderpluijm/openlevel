@@ -4,6 +4,7 @@ import { runToolConversation } from './agent-runner'
 import { type ClaudeClient, type MessageParam } from './anthropic'
 import { buildOperatorSystemPrompt } from './operator-config'
 import { buildOperatorTools, type ProposedAction } from './operator-tools'
+import { finishRoutingAudit, routeModel, startRoutingAudit, type RoutingDecision } from './model-routing'
 import { resolveSecret as defaultResolveSecret } from './vault'
 
 /**
@@ -22,7 +23,28 @@ import { resolveSecret as defaultResolveSecret } from './vault'
 
 /** Sonnet, not Haiku: the operator assistant is complex multi-tool reasoning over
  *  the whole CRM, the case D-44 reserves for escalating above the Haiku floor. */
-export const OPERATOR_MODEL = 'claude-sonnet-4-6'
+export const OPERATOR_MODEL = 'anthropic/claude-sonnet-5.5'
+
+export const OPERATOR_MODELS = {
+  'anthropic/claude-haiku-5.5': 'Claude Haiku 5.5',
+  'anthropic/claude-sonnet-5.5': 'Claude Sonnet 5.5',
+  'anthropic/claude-opus-5.5': 'Claude Opus 5.5',
+  'openai/gpt-6.2-sol': 'GPT-6.2 Sol',
+  'openai/gpt-6.2-astra': 'GPT-6.2 Astra',
+  'deepseek/deepseek-v4.1-flash': 'DeepSeek V4.1 Flash',
+  'deepseek/deepseek-v4-pro': 'DeepSeek V4 Pro',
+  'moonshotai/kimi-k3.1-pro': 'Kimi K3.1 Pro',
+  'google/gemini-3.8-flash': 'Gemini 3.8 Flash',
+  'x-ai/grok-4.7': 'Grok 4.7',
+  'z-ai/glm-5.3': 'GLM 5.3',
+  'z-ai/glm-5.3-flash': 'GLM 5.3 Flash',
+  'qwen/qwen4-max': 'Qwen4 Max',
+  'qwen/qwen3.7-flash': 'Qwen3.7 Flash',
+  'meta-llama/llama-4-maverick': 'Llama 4 Maverick',
+  'minimax/minimax-m3': 'MiniMax M3',
+} as const
+
+export type OperatorModel = keyof typeof OPERATOR_MODELS
 
 export interface OperatorChatTurn {
   /** 'operator' = the human staff member; 'assistant' = this AI. */
@@ -47,6 +69,7 @@ export interface AssistantResult {
    *  /confirm performs a chosen one. Always present (possibly empty) on success. */
   proposals?: ProposedAction[]
   error?: string
+  routing?: Pick<RoutingDecision, 'id' | 'policyVersion' | 'mode' | 'taskClass' | 'riskLevel' | 'chosenModel'>
 }
 
 /**
@@ -80,6 +103,8 @@ export async function runOperatorAssistant(
   locationId: string,
   history: OperatorChatTurn[],
   message: string,
+  model: OperatorModel | 'auto' = 'auto',
+  operatorId: string | null = null,
 ): Promise<AssistantResult> {
   const { db, claude } = deps
   const getSecret = deps.resolveSecret ?? defaultResolveSecret
@@ -93,23 +118,55 @@ export async function runOperatorAssistant(
   if (!location) return { ok: false, status: 404, error: 'location not found' }
 
   const slug = location.client_slug ?? location.slug
-  const apiKey = getSecret(`${slug}:anthropic:api_key`)
-  if (!apiKey) return { ok: false, status: 400, error: 'no anthropic key configured for this client' }
+  const apiKey = getSecret(`${slug}:openrouter:api_key`)
+  if (!apiKey) return { ok: false, status: 400, error: 'no OpenRouter key configured for this client' }
 
   const messages = buildOperatorMessages(history, message)
   const system = buildOperatorSystemPrompt({ allowWrites: true })
-  const tools = buildOperatorTools({ db, locationId, allowWrites: true, now })
+  const routing = routeModel(message, history, model)
+  await startRoutingAudit(db, locationId, operatorId, routing)
+  const attempts: Array<Record<string, unknown>> = []
+  const orderedModels = [routing.chosenModel, ...routing.fallbackModels]
 
-  const reply = await runToolConversation({
-    client: claude,
-    apiKey,
-    model: OPERATOR_MODEL,
-    system,
-    messages,
-    tools: tools.schemas,
-    dispatchTool: tools.dispatch,
-  })
-  // tools.proposals holds anything the chat loop PREPARED (never performed). Hand it
-  // back so the route can surface confirm cards; performing one is POST /confirm.
-  return { ok: true, status: 200, reply, proposals: tools.proposals }
+  for (const candidate of orderedModels) {
+    const startedAt = Date.now()
+    const tools = buildOperatorTools({ db, locationId, allowWrites: true, now })
+    try {
+      const reply = await runToolConversation({
+        client: claude,
+        apiKey,
+        model: candidate,
+        system,
+        messages,
+        tools: tools.schemas,
+        dispatchTool: tools.dispatch,
+      })
+      attempts.push({ model: candidate, outcome: 'completed', latencyMs: Date.now() - startedAt })
+      await finishRoutingAudit(db, routing.id, candidate, attempts, 'completed')
+      return {
+        ok: true,
+        status: 200,
+        reply,
+        proposals: tools.proposals,
+        routing: {
+          id: routing.id,
+          policyVersion: routing.policyVersion,
+          mode: routing.mode,
+          taskClass: routing.taskClass,
+          riskLevel: routing.riskLevel,
+          chosenModel: candidate,
+        },
+      }
+    } catch (error) {
+      attempts.push({
+        model: candidate,
+        outcome: 'failed',
+        latencyMs: Date.now() - startedAt,
+        error: error instanceof Error ? error.message.slice(0, 200) : 'unknown model error',
+      })
+    }
+  }
+
+  await finishRoutingAudit(db, routing.id, routing.chosenModel, attempts, 'failed')
+  throw new Error(`all routed models failed for decision ${routing.id}`)
 }

@@ -151,6 +151,7 @@ test('POST /:id/send is 404 when the invoice is missing', async () => {
 
 test('POST /:id/record-payment marks paid and logs payment_received with the method', async () => {
   const db = new FakeDatabase()
+  db.enqueue([{ id: 'inv1', contact_id: 'c1', number: 'INV-1001', status: 'sent', paid_at: null, items: [] }])
   db.enqueue([
     {
       id: 'inv1',
@@ -164,21 +165,23 @@ test('POST /:id/record-payment marks paid and logs payment_received with the met
 
   expect(res.status).toBe(200)
   expect(await res.json()).toMatchObject({ ok: true, invoice: { status: 'paid' } })
-  expect(db.calls[0]?.sql).toMatch(/SET status='paid'/i)
-  expect(db.calls[0]?.params).toEqual(['locA', 'card', 'inv1'])
-  expect(db.calls[1]?.sql).toMatch(/INSERT INTO timeline_events/i)
-  expect(db.calls[1]?.params).toContain('payment_received')
+  expect(db.calls[1]?.sql).toMatch(/SET status='paid'/i)
+  expect(db.calls[1]?.sql).toMatch(/paid_at IS NULL/i)
+  expect(db.calls[1]?.params).toEqual(['locA', 'card', 'inv1'])
+  expect(db.calls[2]?.sql).toMatch(/INSERT INTO timeline_events/i)
+  expect(db.calls[2]?.params).toContain('payment_received')
   // method + derived total ride along in the timeline payload (last param, jsonb)
-  expect(db.calls[1]?.params?.[6]).toMatchObject({ method: 'card', number: 'INV-1001', total_cents: 25000 })
+  expect(db.calls[2]?.params?.[6]).toMatchObject({ method: 'card', number: 'INV-1001', total_cents: 25000 })
 })
 
 test('POST /:id/record-payment defaults the method to manual', async () => {
   const db = new FakeDatabase()
+  db.enqueue([{ id: 'inv1', contact_id: null, number: 'INV-1001', status: 'sent', paid_at: null, items: [] }])
   db.enqueue([{ id: 'inv1', contact_id: null, number: 'INV-1001', status: 'paid', items: [] }])
   const res = await jsonReq(harness(db), '/inv1/record-payment', 'POST', {})
 
   expect(res.status).toBe(200)
-  expect(db.calls[0]?.params).toEqual(['locA', 'manual', 'inv1'])
+  expect(db.calls[1]?.params).toEqual(['locA', 'manual', 'inv1'])
 })
 
 test('POST /:id/void marks the invoice void', async () => {

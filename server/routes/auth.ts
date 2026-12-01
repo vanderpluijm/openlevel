@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import { verifyPassword } from '../lib/password'
-import { SlidingWindowRateLimiter } from '../lib/rate-limit'
+import { consumeRateLimit, requestSubject } from '../lib/request-rate-limit'
 import { SESSION_TTL_SECONDS, createSession } from '../lib/session'
 import { SESSION_COOKIE, operatorAuth } from '../middleware/auth'
 import { type Operator, OperatorsRepo } from '../repos/operators-repo'
@@ -24,6 +24,7 @@ export interface AuthDeps {
   now?: () => number
   /** Override the login throttle (tests pin small limits). */
   loginRateLimit?: { max: number; windowMs: number }
+  trustProxy?: boolean
 }
 
 const loginSchema = z.object({ email: z.string().min(1), password: z.string().min(1) })
@@ -32,30 +33,34 @@ function publicOperator(o: Operator) {
   return { id: o.id, email: o.email, name: o.name, role: o.role }
 }
 
-/** Best-effort client IP for throttling: the first X-Forwarded-For hop set by
- *  the reverse proxy, falling back to a constant so a missing header still
- *  shares one bucket rather than bypassing the limit. */
-function clientIp(c: { req: { header: (name: string) => string | undefined } }): string {
-  const fwd = c.req.header('x-forwarded-for')
-  return fwd?.split(',')[0]?.trim() || 'unknown'
-}
-
 export function authRoute(deps: AuthDeps): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
   const operators = new OperatorsRepo(deps.db)
   const clock = () => deps.now?.() ?? Date.now()
-  const loginLimiter = new SlidingWindowRateLimiter(
-    deps.loginRateLimit?.max ?? LOGIN_MAX_ATTEMPTS,
-    deps.loginRateLimit?.windowMs ?? LOGIN_WINDOW_MS,
-  )
 
   app.post('/login', zValidator('json', loginSchema), async (c) => {
-    const verdict = loginLimiter.check(clientIp(c), clock())
-    if (!verdict.allowed) {
-      c.header('Retry-After', String(Math.ceil(verdict.retryAfterMs / 1000)))
+    const { email, password } = c.req.valid('json')
+    const limit = deps.loginRateLimit ?? { max: LOGIN_MAX_ATTEMPTS, windowMs: LOGIN_WINDOW_MS }
+    const account = await consumeRateLimit(deps.db, {
+      scope: 'auth:login:account',
+      subject: email.trim().toLowerCase(),
+      max: limit.max,
+      windowMs: limit.windowMs,
+      now: new Date(clock()),
+    })
+    const client = deps.trustProxy
+      ? await consumeRateLimit(deps.db, {
+          scope: 'auth:login:client',
+          subject: requestSubject((name) => c.req.header(name), true),
+          max: limit.max * 5,
+          windowMs: limit.windowMs,
+          now: new Date(clock()),
+        })
+      : { allowed: true, retryAfterSeconds: 0 }
+    if (!account.allowed || !client.allowed) {
+      c.header('Retry-After', String(Math.max(account.retryAfterSeconds, client.retryAfterSeconds)))
       return c.json({ error: 'too many attempts' }, 429)
     }
-    const { email, password } = c.req.valid('json')
     const operator = await operators.findByEmail(email)
     // Always run verify against a found hash; a generic 401 avoids leaking which
     // half failed (user-enumeration). verifyPassword returns false, never throws.

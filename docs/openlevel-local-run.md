@@ -17,7 +17,7 @@ login → inbox → thread → AI-draft flow end to end.
   history. Idempotent — re-running is a no-op if any location exists.
 - **AI + Chatwoot are stubbed in dev:** the dev server injects a canned Claude
   draft and a no-op Chatwoot sender, plus dummy per-client secrets, so nothing
-  reaches a real API. The production path (`createAnthropicClient`,
+  reaches a real API. The production path (`createOpenRouterClient`,
   `sendChatwootMessage`, Vaultwarden-backed secrets) is unchanged — see
   `server/index.ts`.
 

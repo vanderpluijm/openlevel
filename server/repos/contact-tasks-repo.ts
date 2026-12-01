@@ -62,7 +62,7 @@ export class ContactTasksRepo extends LocationScopedRepo {
     return this.db.query<ContactTaskWithContact>(
       `SELECT t.*, c.name AS contact_name
          FROM contact_tasks t
-         JOIN contacts c ON c.id = t.contact_id
+         JOIN contacts c ON c.id = t.contact_id AND c.location_id = t.location_id
         WHERE t.location_id = $1
         ORDER BY (t.completed_at IS NOT NULL), t.due_at ASC NULLS LAST, t.created_at DESC`,
       [this.locationId],

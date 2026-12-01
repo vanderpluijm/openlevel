@@ -159,7 +159,7 @@ export class InvoicesRepo extends LocationScopedRepo {
   async recordPayment(id: string, method: string): Promise<Invoice | undefined> {
     const rows = await this.scopedWrite<Invoice>(
       `UPDATE invoices SET status='paid', paid_at=now(), payment_method=$2, updated_at=now()
-       WHERE location_id=$1 AND id=$3 RETURNING *`,
+       WHERE location_id=$1 AND id=$3 AND paid_at IS NULL RETURNING *`,
       [method, id],
     )
     return rows[0]

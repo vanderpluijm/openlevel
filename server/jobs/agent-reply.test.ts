@@ -81,7 +81,7 @@ test('autonomous mode sends through the shared outbound path', async () => {
   expect(sendCalls[0]?.content).toBe('drafted reply text')
 })
 
-test('skips when the client has no anthropic key', async () => {
+test('skips when the client has no OpenRouter key', async () => {
   const db = new FakeDatabase()
   db.enqueue([{ id: 'locA', slug: 'Alex', client_slug: 'Alex', settings: {} }]) // getById
   const claude = fakeClaude()

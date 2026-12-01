@@ -19,6 +19,7 @@ const operatorRow = { id: 'op1', email: 'AL@x.com', name: 'AL', role: 'owner' }
 test('login with the correct password sets an httpOnly session cookie', async () => {
   const password_hash = await hashPassword('pw')
   const db = new FakeDatabase()
+  db.enqueue([{ hits: 1, window_started_at: new Date() }]) // durable account limiter
   db.enqueue([{ ...operatorRow, password_hash }]) // findByEmail
   const res = await postJson(authRoute({ db, sessionSecret: secret }), '/login', {
     email: 'AL@x.com',
@@ -34,6 +35,7 @@ test('login with the correct password sets an httpOnly session cookie', async ()
 test('login with the wrong password is 401 and sets no cookie', async () => {
   const password_hash = await hashPassword('pw')
   const db = new FakeDatabase()
+  db.enqueue([{ hits: 1, window_started_at: new Date() }])
   db.enqueue([{ ...operatorRow, password_hash }])
   const res = await postJson(authRoute({ db, sessionSecret: secret }), '/login', {
     email: 'AL@x.com',
@@ -45,6 +47,7 @@ test('login with the wrong password is 401 and sets no cookie', async () => {
 
 test('login with an unknown email is 401', async () => {
   const db = new FakeDatabase()
+  db.enqueue([{ hits: 1, window_started_at: new Date() }])
   db.enqueue([]) // findByEmail -> none
   const res = await postJson(authRoute({ db, sessionSecret: secret }), '/login', {
     email: 'ghost@x.com',
@@ -55,7 +58,11 @@ test('login with an unknown email is 401', async () => {
 
 test('throttles repeated login attempts from the same IP with a 429', async () => {
   const db = new FakeDatabase()
-  for (let i = 0; i < 5; i++) db.enqueue([]) // unknown email -> 401 each time
+  db.enqueue([{ hits: 1, window_started_at: new Date() }])
+  db.enqueue([]) // first operator lookup
+  db.enqueue([{ hits: 2, window_started_at: new Date() }])
+  db.enqueue([]) // second operator lookup
+  db.enqueue([]) // third limiter call is blocked
   const app = authRoute({ db, sessionSecret: secret, loginRateLimit: { max: 2, windowMs: 60_000 } })
   const attempt = () =>
     app.request('/login', {

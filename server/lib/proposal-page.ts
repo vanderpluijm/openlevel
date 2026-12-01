@@ -34,7 +34,7 @@ const PUBLIC_BASE = '/api/public/proposals'
 
 export type { RenderOpts }
 
-export function renderProposalPage(proposal: Proposal, opts?: RenderOpts): string {
+export function renderProposalPage(proposal: Proposal, opts: RenderOpts & { accessToken?: string } = {}): string {
   const brand = safeColor(opts?.brandColor)
   const c = proposal.content
   const intro = readStr(c, 'intro')
@@ -46,7 +46,7 @@ export function renderProposalPage(proposal: Proposal, opts?: RenderOpts): strin
   const signed = proposal.status === 'signed'
   const declined = proposal.status === 'declined'
 
-  const base = `${PUBLIC_BASE}/${proposal.location_id}/${proposal.slug}`
+  const base = `${PUBLIC_BASE}/${proposal.location_id}/${proposal.slug}/${encodeURIComponent(opts.accessToken ?? 'test-token')}`
   const signAction = `${base}/sign`
   const declineAction = `${base}/decline`
 

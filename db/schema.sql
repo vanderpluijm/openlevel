@@ -43,6 +43,21 @@ CREATE TABLE IF NOT EXISTS contacts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS contacts_match_key
   ON contacts(location_id, match_key) WHERE match_key IS NOT NULL;
+
+-- Tenant relationship guard. IDs are globally unique, but every row that links
+-- a contact must link one owned by the SAME location. Keeping this invariant at
+-- the database boundary closes every route, worker and future caller at once.
+CREATE OR REPLACE FUNCTION enforce_contact_location() RETURNS trigger AS $$
+BEGIN
+  IF NEW.contact_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM contacts c
+    WHERE c.id = NEW.contact_id AND c.location_id = NEW.location_id
+  ) THEN
+    RAISE EXCEPTION 'contact does not belong to location' USING ERRCODE = '23503';
+  END IF;
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
 -- Soft-delete (archive). The operator's "Delete" control stamps archived_at
 -- instead of hard-deleting, because a contact carries notes/tasks/timeline
 -- (ON DELETE CASCADE) and conversations/opportunities (ON DELETE SET NULL) a
@@ -736,6 +751,40 @@ CREATE UNIQUE INDEX IF NOT EXISTS proposals_slug
   ON proposals(location_id, slug);
 CREATE INDEX IF NOT EXISTS proposals_by_location
   ON proposals(location_id, created_at DESC);
+-- A readable slug is presentation, never authorization. The version feeds a
+-- server-secret HMAC in proposal-access.ts; incrementing it revokes old links.
+ALTER TABLE proposals ADD COLUMN IF NOT EXISTS public_token_version int NOT NULL DEFAULT 1;
+
+-- Shared fixed-window counters used by public endpoints and login. Database
+-- storage keeps the limit consistent across Node processes and restarts.
+CREATE TABLE IF NOT EXISTS request_rate_limits (
+  scope              text NOT NULL,
+  subject_hash       text NOT NULL,
+  window_started_at  timestamptz NOT NULL,
+  hits               int NOT NULL DEFAULT 1,
+  PRIMARY KEY (scope, subject_hash)
+);
+
+-- Append/update audit facts for deterministic model routing. Prompt content is
+-- not stored; prompt_hash allows correlation without duplicating customer PII.
+CREATE TABLE IF NOT EXISTS ai_routing_decisions (
+  id             text PRIMARY KEY,
+  location_id    text NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  operator_id    text REFERENCES operators(id) ON DELETE SET NULL,
+  policy_version text NOT NULL,
+  mode           text NOT NULL,
+  task_class     text NOT NULL,
+  risk_level     text NOT NULL,
+  prompt_hash    text NOT NULL,
+  chosen_model   text NOT NULL,
+  candidates     jsonb NOT NULL DEFAULT '[]',
+  attempts       jsonb NOT NULL DEFAULT '[]',
+  status         text NOT NULL DEFAULT 'started',
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  completed_at   timestamptz
+);
+CREATE INDEX IF NOT EXISTS ai_routing_by_location
+  ON ai_routing_decisions(location_id, created_at DESC);
 
 -- Communities (slice 17): a location's group space — a Skool/Circle-style
 -- community where members post in channels, comment, and like. A community is a
@@ -1092,5 +1141,37 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS push_tokens_token_unique
   ON push_tokens(token);
+
+-- Install the same tenant/contact invariant on every contact-linked table.
+-- Replaying schema.sql is safe: each trigger is replaced deterministically.
+DO $$
+DECLARE
+  table_name text;
+  has_invalid boolean;
+BEGIN
+  FOREACH table_name IN ARRAY ARRAY[
+    'conversations', 'messages', 'timeline_events', 'contact_notes',
+    'contact_tasks', 'opportunities', 'appointments', 'campaign_recipients',
+    'workflow_runs', 'form_submissions', 'invoices', 'review_requests',
+    'reviews', 'enrollments', 'trigger_link_clicks', 'survey_submissions',
+    'proposals', 'community_members', 'affiliates', 'affiliate_clicks',
+    'affiliate_referrals', 'subscriptions', 'calls'
+  ]
+  LOOP
+    EXECUTE format(
+      'SELECT EXISTS (SELECT 1 FROM %I r JOIN contacts c ON c.id=r.contact_id WHERE r.contact_id IS NOT NULL AND c.location_id<>r.location_id)',
+      table_name
+    ) INTO has_invalid;
+    IF has_invalid THEN
+      RAISE EXCEPTION 'existing cross-location contact reference in table %', table_name;
+    END IF;
+    EXECUTE format('DROP TRIGGER IF EXISTS enforce_contact_location_trigger ON %I', table_name);
+    EXECUTE format(
+      'CREATE TRIGGER enforce_contact_location_trigger BEFORE INSERT OR UPDATE OF contact_id, location_id ON %I FOR EACH ROW EXECUTE FUNCTION enforce_contact_location()',
+      table_name
+    );
+  END LOOP;
+END;
+$$;
 CREATE INDEX IF NOT EXISTS push_tokens_by_operator
   ON push_tokens(operator_id);

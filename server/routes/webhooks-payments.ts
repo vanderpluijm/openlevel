@@ -73,6 +73,7 @@ export function paymentsWebhookRoute(deps: {
     if (invoice.paid_at) return c.json({ ok: true, deduped: true })
 
     const paid = await repo.recordPayment(invoice.id, event.method)
+    if (!paid) return c.json({ ok: true, deduped: true })
     if (paid?.contact_id) {
       await new TimelineRepo(deps.db, locationId).add({
         contactId: paid.contact_id,

@@ -126,8 +126,11 @@ export function invoicesRoute(deps: {
     const id = c.req.param('id')
     const { method } = c.req.valid('json')
     const repo = new InvoicesRepo(deps.db, loc)
+    const existing = await repo.get(id)
+    if (!existing) return c.json({ error: 'not found' }, 404)
+    if (existing.paid_at) return c.json({ ok: true, invoice: existing, deduped: true })
     const invoice = await repo.recordPayment(id, method)
-    if (!invoice) return c.json({ error: 'not found' }, 404)
+    if (!invoice) return c.json({ ok: true, invoice: existing, deduped: true })
     if (invoice.contact_id) {
       await new TimelineRepo(deps.db, loc).add({
         contactId: invoice.contact_id,

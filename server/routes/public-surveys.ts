@@ -1,10 +1,13 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import type { WorkflowDispatch } from '../jobs/workflow-dispatcher'
 import { readAllFields } from '../lib/page-html'
+import { publicValuesSchema } from '../lib/public-input'
+import { allowPublicWrite } from '../lib/public-rate-limit'
 import { renderSurveyNotFound, renderSurveyPage } from '../lib/survey-page'
 import { ContactsRepo } from '../repos/contacts-repo'
 import { LocationsRepo } from '../repos/locations-repo'
@@ -13,7 +16,7 @@ import { SurveysRepo } from '../repos/surveys-repo'
 import { TimelineRepo } from '../repos/timeline-repo'
 
 const submitSchema = z.object({
-  values: z.record(z.string(), z.string()).default({}),
+  values: publicValuesSchema.default({}),
 })
 
 /**
@@ -35,8 +38,10 @@ export function publicSurveysRoute(deps: {
   db: Database
   /** Fired after a capture so live workflows enroll the contact. */
   dispatch?: WorkflowDispatch
+  trustProxy?: boolean
 }): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+  app.use('/:loc/:slug/submit', bodyLimit({ maxSize: 64 * 1024 }))
 
   /** The location's branding color (for the CTA + accents), or undefined. */
   async function brandColor(loc: string): Promise<string | undefined> {
@@ -57,6 +62,9 @@ export function publicSurveysRoute(deps: {
 
   app.post('/:loc/:slug/submit', zValidator('json', submitSchema), async (c) => {
     const loc = c.req.param('loc')
+    if (!(await allowPublicWrite(c, deps.db, 'surveys', loc, deps.trustProxy))) {
+      return c.json({ error: 'too many submissions' }, 429)
+    }
     const slug = c.req.param('slug')
     const { values } = c.req.valid('json')
 

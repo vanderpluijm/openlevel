@@ -209,8 +209,8 @@ test('GATE: a write tool_use becomes a confirm proposal whose ref decodes to {ve
   expect(p0.approve).toBe('confirm-card')
   const decoded = decodeActionRef(p0.ref)
   expect(decoded).toMatchObject({ verb: 'book_appointment', params: { contactId: 'c1', start: '2026-06-20T17:00:00Z' } })
-  // the chat turn performed ZERO writes
-  expect(db.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.sql))).toBe(true)
+  // The chat turn performs no CRM write; only the mandatory routing audit is mutable.
+  expect(db.calls.filter((q) => /INSERT|UPDATE|DELETE/i.test(q.sql) && !/ai_routing_decisions/i.test(q.sql))).toHaveLength(0)
 })
 
 // ----- Task 5: POST /confirm (one write, both shapes) + gate preservation -----

@@ -78,7 +78,7 @@ async function main() {
   const db = new PgliteDatabase(pg)
 
   // Dev secrets so the env-backed resolveSecret() finds them by name.
-  process.env.Alex_ANTHROPIC_API_KEY ||= 'dev-stub-anthropic-key'
+  process.env.Alex_OPENROUTER_API_KEY ||= 'dev-stub-openrouter-key'
   process.env.Alex_CHATWOOT_API_TOKEN ||= 'dev-stub-chatwoot-token'
 
   await seedDatabase(db)

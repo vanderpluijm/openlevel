@@ -22,9 +22,9 @@ export interface DraftResult {
 /**
  * Generate an AI draft reply for one conversation WITHOUT persisting or sending
  * it — this backs the "Draft from agent" button in the composer (the
- * approve-first UX). The per-client Anthropic key is resolved by name
- * `<slug>:anthropic:api_key` (D-44/D-36) and Haiku is the draft model (Opus
- * off). The operator edits/approves the text and sends it through the normal
+ * approve-first UX). The per-client OpenRouter key is resolved by name
+ * `<slug>:openrouter:api_key` and a fast model handles the draft. The operator
+ * edits/approves the text and sends it through the normal
  * outbound path, so nothing here writes to the database.
  */
 export async function draftConversationReply(
@@ -39,8 +39,8 @@ export async function draftConversationReply(
   if (!location) return { ok: false, status: 404, error: 'location not found' }
 
   const slug = location.client_slug ?? location.slug
-  const apiKey = getSecret(`${slug}:anthropic:api_key`)
-  if (!apiKey) return { ok: false, status: 400, error: 'no anthropic key configured for this client' }
+  const apiKey = getSecret(`${slug}:openrouter:api_key`)
+  if (!apiKey) return { ok: false, status: 400, error: 'no OpenRouter key configured for this client' }
 
   const conversation = await new ConversationsRepo(db, locationId).get(conversationId)
   if (!conversation) return { ok: false, status: 404, error: 'conversation not found' }

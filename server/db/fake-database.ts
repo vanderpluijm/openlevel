@@ -23,6 +23,9 @@ export class FakeDatabase implements Database {
 
   async query<T = unknown>(sql: string, params: unknown[] = []): Promise<T[]> {
     this.calls.push({ sql, params })
+    // Routing audit writes are infrastructure bookkeeping. They return no rows
+    // and must not consume a domain fixture queued for the next repository read.
+    if (/\bai_routing_decisions\b/i.test(sql)) return [] as T[]
     const next = this.queued.shift()
     if (next && !Array.isArray(next) && '__error' in next) throw next.__error
     return (next ?? []) as T[]

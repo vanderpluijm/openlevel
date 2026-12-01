@@ -11,7 +11,7 @@ import type { WorkflowDispatch } from './workflow-dispatcher'
 export type ReplyMode = 'approve-first' | 'autonomous'
 
 /** D-44: Haiku-first; escalate to Sonnet for complex tasks; Opus is OFF. */
-export const DRAFT_MODEL = 'claude-haiku-4-5-20251001'
+export const DRAFT_MODEL = 'anthropic/claude-haiku-5.5'
 
 /** The HTTP client the engine talks to. Re-exported from lib/anthropic so the
  *  route + worker + draft path all share the one createMessage-shaped contract. */
@@ -49,7 +49,7 @@ export interface AgentReplyResult {
  * Draft (and, in autonomous mode, send) an AI reply for one conversation.
  *
  * D-44: the per-client Anthropic key is resolved from Vaultwarden by name
- * `<slug>:anthropic:api_key` and Haiku→Sonnet routing applies (Opus off). The
+ * `<slug>:openrouter:api_key`; the selected OpenRouter model handles the turn. The
  * mode comes from the location's settings and DEFAULTS to approve-first — the
  * safe default, where the reply is persisted as a `draft` for operator approval
  * and is NOT sent. Autonomous mode reuses the shared outbound path.
@@ -68,8 +68,8 @@ export async function handleAgentReply(
     (location.settings as { replyMode?: string }).replyMode === 'autonomous' ? 'autonomous' : 'approve-first'
 
   const slug = location.client_slug ?? location.slug
-  const apiKey = getSecret(`${slug}:anthropic:api_key`)
-  if (!apiKey) return { mode, text: '', skipped: 'no anthropic api key for this client' }
+  const apiKey = getSecret(`${slug}:openrouter:api_key`)
+  if (!apiKey) return { mode, text: '', skipped: 'no OpenRouter API key for this client' }
 
   // The tool-using agent loads its own conversation history and grounds replies
   // in real data. Writes (booking, tagging) exist ONLY in autonomous mode; in

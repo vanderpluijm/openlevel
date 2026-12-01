@@ -24,6 +24,7 @@ export interface Proposal {
   content: Record<string, unknown>
   signer_name: string | null
   signed_at: string | null
+  public_token_version?: number
   created_at: string
   updated_at: string
 }
@@ -115,6 +116,9 @@ export class ProposalsRepo extends LocationScopedRepo {
     if (patch.content !== undefined) push('content', JSON.stringify(patch.content))
     if (sets.length === 0) return undefined
 
+    // Any document edit revokes an already-shared bearer link. The authenticated
+    // operator response receives the newly derived URL.
+    sets.push('public_token_version=public_token_version+1')
     sets.push('updated_at=now()')
     extra.push(id)
     const idParam = extra.length + 1
@@ -129,6 +133,15 @@ export class ProposalsRepo extends LocationScopedRepo {
   async markSent(id: string): Promise<Proposal | undefined> {
     const rows = await this.scopedWrite<Proposal>(
       `UPDATE proposals SET status='sent', updated_at=now()
+       WHERE location_id=$1 AND id=$2 AND status='draft' RETURNING *`,
+      [id],
+    )
+    return rows[0]
+  }
+
+  async rotatePublicToken(id: string): Promise<Proposal | undefined> {
+    const rows = await this.scopedWrite<Proposal>(
+      `UPDATE proposals SET public_token_version=public_token_version+1, updated_at=now()
        WHERE location_id=$1 AND id=$2 RETURNING *`,
       [id],
     )
@@ -157,7 +170,7 @@ export class ProposalsRepo extends LocationScopedRepo {
   async sign(id: string, signerName: string): Promise<Proposal | undefined> {
     const rows = await this.scopedWrite<Proposal>(
       `UPDATE proposals SET status='signed', signer_name=$2, signed_at=now(), updated_at=now()
-       WHERE location_id=$1 AND id=$3 RETURNING *`,
+       WHERE location_id=$1 AND id=$3 AND status IN ('sent','viewed') RETURNING *`,
       [signerName, id],
     )
     return rows[0]
@@ -167,7 +180,7 @@ export class ProposalsRepo extends LocationScopedRepo {
   async decline(id: string): Promise<Proposal | undefined> {
     const rows = await this.scopedWrite<Proposal>(
       `UPDATE proposals SET status='declined', updated_at=now()
-       WHERE location_id=$1 AND id=$2 RETURNING *`,
+       WHERE location_id=$1 AND id=$2 AND status IN ('sent','viewed') RETURNING *`,
       [id],
     )
     return rows[0]

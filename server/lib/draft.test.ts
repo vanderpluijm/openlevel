@@ -51,7 +51,7 @@ test('404 when the conversation does not exist', async () => {
   expect(claude.calls).toHaveLength(0)
 })
 
-test('400 when the client has no anthropic key', async () => {
+test('400 when the client has no OpenRouter key', async () => {
   const db = new FakeDatabase()
   db.enqueue([{ id: 'locA', slug: 'Alex', client_slug: 'Alex', settings: {} }]) // getById
   const claude = fakeClaude()

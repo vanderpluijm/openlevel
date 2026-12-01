@@ -4,7 +4,9 @@ import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import { proposalTotalCents, readLineItems } from '../lib/proposal-math'
+import { proposalPublicUrl } from '../lib/proposal-access'
 import { ProposalsRepo } from '../repos/proposals-repo'
+import type { Proposal } from '../repos/proposals-repo'
 import { TimelineRepo } from '../repos/timeline-repo'
 
 // One billable line on a proposal. unit_amount is in cents, like every money
@@ -74,13 +76,17 @@ const STARTER_CONTENT = {
  * the whole honesty point — a signed proposal records exactly what the recipient
  * typed on their own.
  */
-export function proposalsRoute(deps: { db: Database }): Hono<AppEnv> {
+export function proposalsRoute(deps: { db: Database; linkSecret: string }): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+  const visible = (proposal: Proposal) => ({
+    ...proposal,
+    public_url: proposal.status === 'draft' ? null : proposalPublicUrl(deps.linkSecret, proposal),
+  })
 
   app.get('/', async (c) => {
     const loc = c.get('locationId')
     const proposals = await new ProposalsRepo(deps.db, loc).list()
-    return c.json({ proposals })
+    return c.json({ proposals: proposals.map(visible) })
   })
 
   app.post('/', zValidator('json', createProposalSchema), async (c) => {
@@ -92,14 +98,14 @@ export function proposalsRoute(deps: { db: Database }): Hono<AppEnv> {
       contactId: input.contactId ?? null,
       content: STARTER_CONTENT,
     })
-    return c.json({ ok: true, proposal }, 201)
+    return c.json({ ok: true, proposal: visible(proposal) }, 201)
   })
 
   app.get('/:id', async (c) => {
     const loc = c.get('locationId')
     const proposal = await new ProposalsRepo(deps.db, loc).get(c.req.param('id'))
     if (!proposal) return c.json({ error: 'not found' }, 404)
-    return c.json({ proposal })
+    return c.json({ proposal: visible(proposal) })
   })
 
   app.patch('/:id', zValidator('json', patchProposalSchema), async (c) => {
@@ -114,7 +120,7 @@ export function proposalsRoute(deps: { db: Database }): Hono<AppEnv> {
       content: body.content,
     })
     if (!proposal) return c.json({ error: 'not found' }, 404)
-    return c.json({ ok: true, proposal })
+    return c.json({ ok: true, proposal: visible(proposal) })
   })
 
   app.post('/:id/send', async (c) => {
@@ -135,7 +141,13 @@ export function proposalsRoute(deps: { db: Database }): Hono<AppEnv> {
         },
       })
     }
-    return c.json({ ok: true, proposal })
+    return c.json({ ok: true, proposal: visible(proposal) })
+  })
+
+  app.post('/:id/rotate-public-link', async (c) => {
+    const proposal = await new ProposalsRepo(deps.db, c.get('locationId')).rotatePublicToken(c.req.param('id'))
+    if (!proposal || proposal.status === 'draft') return c.json({ error: 'not found' }, 404)
+    return c.json({ ok: true, proposal: visible(proposal) })
   })
 
   return app

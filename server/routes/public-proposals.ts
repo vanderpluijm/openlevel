@@ -5,6 +5,7 @@ import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import type { WorkflowDispatch } from '../jobs/workflow-dispatcher'
 import { renderProposalNotFound, renderProposalPage } from '../lib/proposal-page'
+import { verifyProposalAccessToken } from '../lib/proposal-access'
 import { LocationsRepo } from '../repos/locations-repo'
 import { ProposalsRepo } from '../repos/proposals-repo'
 import { TimelineRepo } from '../repos/timeline-repo'
@@ -31,10 +32,19 @@ const signSchema = z.object({
  */
 export function publicProposalsRoute(deps: {
   db: Database
+  linkSecret: string
   /** Fired after a signature so live workflows enroll the contact. */
   dispatch?: WorkflowDispatch
 }): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+
+  async function authorized(loc: string, slug: string, token: string) {
+    const proposal = await new ProposalsRepo(deps.db, loc).getBySlug(slug)
+    if (!proposal || proposal.status === 'draft') return undefined
+    return verifyProposalAccessToken(deps.linkSecret, proposal.id, proposal.public_token_version ?? 1, token)
+      ? proposal
+      : undefined
+  }
 
   async function brandColor(loc: string): Promise<string | undefined> {
     const location = await new LocationsRepo(deps.db).getById(loc)
@@ -44,26 +54,28 @@ export function publicProposalsRoute(deps: {
 
   // A sent/viewed/signed/declined proposal renders as a real hostable page.
   // A draft or unknown slug → a styled 404 page.
-  app.get('/:loc/:slug', async (c) => {
+  app.get('/:loc/:slug/:token', async (c) => {
     const loc = c.req.param('loc')
     const slug = c.req.param('slug')
     const repo = new ProposalsRepo(deps.db, loc)
-    const proposal = await repo.getBySlug(slug)
-    if (!proposal || proposal.status === 'draft') return c.html(renderProposalNotFound(), 404)
+    const token = c.req.param('token')
+    const proposal = await authorized(loc, slug, token)
+    if (!proposal) return c.html(renderProposalNotFound(), 404)
 
     // Honestly record that the recipient opened it (sent -> viewed only).
     if (proposal.status === 'sent') await repo.markViewed(proposal.id)
-    return c.html(renderProposalPage(proposal, { brandColor: await brandColor(loc) }))
+    return c.html(renderProposalPage(proposal, { brandColor: await brandColor(loc), accessToken: token }))
   })
 
-  app.post('/:loc/:slug/sign', zValidator('json', signSchema), async (c) => {
+  app.post('/:loc/:slug/:token/sign', zValidator('json', signSchema), async (c) => {
     const loc = c.req.param('loc')
     const slug = c.req.param('slug')
+    const token = c.req.param('token')
     const { signer_name } = c.req.valid('json')
 
     const repo = new ProposalsRepo(deps.db, loc)
-    const proposal = await repo.getBySlug(slug)
-    if (!proposal || proposal.status === 'draft') return c.json({ error: 'not found' }, 404)
+    const proposal = await authorized(loc, slug, token)
+    if (!proposal) return c.json({ error: 'not found' }, 404)
 
     // Already signed → echo the stored signature (idempotent, friendly on a
     // double-submit). Declined → refuse, so we never overwrite a "no".
@@ -73,7 +85,13 @@ export function publicProposalsRoute(deps: {
     if (proposal.status === 'declined') return c.json({ error: 'declined' }, 409)
 
     const signed = await repo.sign(proposal.id, signer_name)
-    if (!signed) return c.json({ error: 'not found' }, 404)
+    if (!signed) {
+      const current = await authorized(loc, slug, token)
+      if (current?.status === 'signed') {
+        return c.json({ ok: true, signer_name: current.signer_name, signed_at: current.signed_at })
+      }
+      return c.json({ error: current?.status === 'declined' ? 'declined' : 'not found' }, current ? 409 : 404)
+    }
 
     // Log it on the contact's timeline (if the proposal is tied to one).
     if (signed.contact_id) {
@@ -96,18 +114,24 @@ export function publicProposalsRoute(deps: {
     return c.json({ ok: true, signer_name: signed.signer_name, signed_at: signed.signed_at })
   })
 
-  app.post('/:loc/:slug/decline', async (c) => {
+  app.post('/:loc/:slug/:token/decline', async (c) => {
     const loc = c.req.param('loc')
     const slug = c.req.param('slug')
+    const token = c.req.param('token')
 
     const repo = new ProposalsRepo(deps.db, loc)
-    const proposal = await repo.getBySlug(slug)
-    if (!proposal || proposal.status === 'draft') return c.json({ error: 'not found' }, 404)
+    const proposal = await authorized(loc, slug, token)
+    if (!proposal) return c.json({ error: 'not found' }, 404)
 
     if (proposal.status === 'declined') return c.json({ ok: true })
     if (proposal.status === 'signed') return c.json({ error: 'signed' }, 409)
 
     const declined = await repo.decline(proposal.id)
+    if (!declined) {
+      const current = await authorized(loc, slug, token)
+      if (current?.status === 'declined') return c.json({ ok: true })
+      return c.json({ error: current?.status === 'signed' ? 'signed' : 'not found' }, current ? 409 : 404)
+    }
     if (declined?.contact_id) {
       await new TimelineRepo(deps.db, loc).add({
         contactId: declined.contact_id,

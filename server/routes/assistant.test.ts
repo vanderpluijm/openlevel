@@ -58,9 +58,12 @@ test('answers an operator message, scoped to the location, returning the reply',
   })
   expect(res.status).toBe(200)
   // the response carries the reply and the (here empty) list of prepared changes
-  expect(await res.json()).toEqual({ reply: 'You have 2 open tasks.', proposals: [] })
-  // the operator (Sonnet) model carried the call
-  expect(calls[0]?.model).toBe('claude-sonnet-4-6')
+  expect(await res.json()).toMatchObject({
+    reply: 'You have 2 open tasks.',
+    proposals: [],
+    routing: { mode: 'auto', taskClass: 'lookup', chosenModel: 'qwen/qwen3.7-flash' },
+  })
+  expect(calls[0]?.model).toBe('qwen/qwen3.7-flash')
   // the location read was scoped to locA
   expect(db.calls[0]?.params).toContain('locA')
 })
@@ -80,6 +83,29 @@ test('threads prior turns + the new message through to the model', async () => {
   const msgs = calls[0]!.messages as { role: string; content: string }[]
   expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: 'find her open tasks' })
   expect(msgs.some((m) => m.role === 'assistant' && m.content === 'A lead in Phoenix.')).toBe(true)
+})
+
+test('uses an explicitly selected allowlisted model', async () => {
+  const db = new FakeDatabase()
+  db.enqueue([LOC])
+  const { client, calls } = fakeClaude()
+  const res = await postJson(harness(db, { claude: client, resolveSecret: () => 'sk' }), '/messages', {
+    message: 'hi',
+    model: 'openai/gpt-6.2-astra',
+  })
+  expect(res.status).toBe(200)
+  expect(calls[0]?.model).toBe('openai/gpt-6.2-astra')
+})
+
+test('rejects a model outside the allowlist', async () => {
+  const db = new FakeDatabase()
+  const { client } = fakeClaude()
+  const res = await postJson(harness(db, { claude: client, resolveSecret: () => 'sk' }), '/messages', {
+    message: 'hi',
+    model: 'some-untrusted-model',
+  })
+  expect(res.status).toBe(400)
+  expect(db.calls).toHaveLength(0)
 })
 
 test('501 when no claude client is configured', async () => {
@@ -103,7 +129,7 @@ test('404 when the location is unknown', async () => {
   expect(res.status).toBe(404)
 })
 
-test('400 when the client has no anthropic key', async () => {
+test('400 when the client has no OpenRouter key', async () => {
   const db = new FakeDatabase()
   db.enqueue([LOC]) // getById
   const { client } = fakeClaude()

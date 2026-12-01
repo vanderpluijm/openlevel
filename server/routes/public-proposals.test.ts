@@ -5,6 +5,7 @@ import { Hono } from 'hono'
 import type { AppEnv } from '../app-env'
 import { PgliteDatabase } from '../db/pglite-database'
 import { dispatchWorkflowEvent } from '../jobs/workflow-dispatcher'
+import { proposalAccessToken } from '../lib/proposal-access'
 import { ContactsRepo } from '../repos/contacts-repo'
 import { ProposalsRepo } from '../repos/proposals-repo'
 import { WorkflowActionsRepo } from '../repos/workflow-actions-repo'
@@ -57,13 +58,15 @@ async function setup() {
     await dispatchWorkflowEvent({ db }, e)
   }
   const app = new Hono<AppEnv>()
-  app.route('/', publicProposalsRoute({ db, dispatch }))
-  return { db, loc, app, contactId: contact.id, proposalId: proposal.id }
+  app.route('/', publicProposalsRoute({ db, linkSecret: 'test-proposal-secret', dispatch }))
+  const token = proposalAccessToken('test-proposal-secret', proposal.id, proposal.public_token_version ?? 1)
+  const base = `/loc_test/marketing-retainer/${token}`
+  return { db, loc, app, base, contactId: contact.id, proposalId: proposal.id }
 }
 
 test('GET /:loc/:slug renders the sent proposal and marks it viewed', async () => {
-  const { app, db } = await setup()
-  const res = await app.request('/loc_test/marketing-retainer')
+  const { app, db, base } = await setup()
+  const res = await app.request(base)
 
   expect(res.status).toBe(200)
   expect(res.headers.get('content-type')).toContain('text/html')
@@ -71,7 +74,7 @@ test('GET /:loc/:slug renders the sent proposal and marks it viewed', async () =
   expect(html).toContain('<!doctype html>')
   expect(html).toContain('Marketing retainer')
   expect(html).toContain('$3,500.00') // derived total
-  expect(html).toContain('action="/api/public/proposals/loc_test/marketing-retainer/sign"')
+  expect(html).toContain(`action="/api/public/proposals${base}/sign"`)
 
   // Opening a sent proposal honestly advances it to viewed.
   const [row] = await db.query<{ status: string }>('SELECT status FROM proposals WHERE slug=$1', [
@@ -82,23 +85,37 @@ test('GET /:loc/:slug renders the sent proposal and marks it viewed', async () =
 
 test('GET /:loc/:slug is a styled html 404 for an unknown slug', async () => {
   const { app } = await setup()
-  const res = await app.request('/loc_test/nope')
+  const res = await app.request('/loc_test/nope/bad-token')
   expect(res.status).toBe(404)
   expect(res.headers.get('content-type')).toContain('text/html')
   expect((await res.text()).toLowerCase()).toContain('not found')
 })
 
+test('GET rejects a missing or forged bearer token', async () => {
+  const { app } = await setup()
+  expect((await app.request('/loc_test/marketing-retainer')).status).toBe(404)
+  expect((await app.request('/loc_test/marketing-retainer/forged')).status).toBe(404)
+})
+
+test('rotating the token revokes the previously shared URL', async () => {
+  const { app, db, base, proposalId } = await setup()
+  const rotated = await new ProposalsRepo(db, 'loc_test').rotatePublicToken(proposalId)
+  expect((await app.request(base)).status).toBe(404)
+  const token = proposalAccessToken('test-proposal-secret', proposalId, rotated?.public_token_version ?? 2)
+  expect((await app.request(`/loc_test/marketing-retainer/${token}`)).status).toBe(200)
+})
+
 test('GET /:loc/:slug is 404 for a draft proposal (never sent)', async () => {
-  const { app, db } = await setup()
+  const { app, db, base } = await setup()
   await db.query("UPDATE proposals SET status='draft' WHERE slug='marketing-retainer'")
-  const res = await app.request('/loc_test/marketing-retainer')
+  const res = await app.request(base)
   expect(res.status).toBe(404)
 })
 
 test('POST sign records the signature, flips to signed, and fires proposal_signed', async () => {
-  const { app, db, contactId, proposalId } = await setup()
+  const { app, db, base, contactId, proposalId } = await setup()
 
-  const res = await app.request('/loc_test/marketing-retainer/sign', {
+  const res = await app.request(`${base}/sign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: 'Alex Mercer' }),
@@ -134,8 +151,8 @@ test('POST sign records the signature, flips to signed, and fires proposal_signe
 })
 
 test('POST sign rejects an empty signer name (400)', async () => {
-  const { app } = await setup()
-  const res = await app.request('/loc_test/marketing-retainer/sign', {
+  const { app, base } = await setup()
+  const res = await app.request(`${base}/sign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: '   ' }),
@@ -144,14 +161,14 @@ test('POST sign rejects an empty signer name (400)', async () => {
 })
 
 test('POST sign on an already-signed proposal echoes the stored signature (idempotent)', async () => {
-  const { app } = await setup()
-  await app.request('/loc_test/marketing-retainer/sign', {
+  const { app, base } = await setup()
+  await app.request(`${base}/sign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: 'Alex Mercer' }),
   })
   // A second sign attempt (e.g. double submit) doesn't overwrite — it echoes.
-  const res = await app.request('/loc_test/marketing-retainer/sign', {
+  const res = await app.request(`${base}/sign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: 'Someone Else' }),
@@ -163,8 +180,8 @@ test('POST sign on an already-signed proposal echoes the stored signature (idemp
 })
 
 test('POST decline flips to declined; signing afterward is refused (409)', async () => {
-  const { app, db } = await setup()
-  const declineRes = await app.request('/loc_test/marketing-retainer/decline', {
+  const { app, db, base } = await setup()
+  const declineRes = await app.request(`${base}/decline`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
@@ -177,7 +194,7 @@ test('POST decline flips to declined; signing afterward is refused (409)', async
   expect(row?.status).toBe('declined')
 
   // A declined proposal can't then be signed — we never overwrite a decision.
-  const signRes = await app.request('/loc_test/marketing-retainer/sign', {
+  const signRes = await app.request(`${base}/sign`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: 'Alex Mercer' }),
@@ -187,7 +204,7 @@ test('POST decline flips to declined; signing afterward is refused (409)', async
 
 test('POST sign is 404 for an unknown proposal slug', async () => {
   const { app } = await setup()
-  const res = await app.request('/loc_test/nope/sign', {
+  const res = await app.request('/loc_test/nope/bad-token/sign', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signer_name: 'Alex Mercer' }),

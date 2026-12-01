@@ -51,11 +51,11 @@ test('renders each line item, its unit price, and the DERIVED total', () => {
 test('an unsigned proposal shows a sign form posting to its own /sign endpoint', () => {
   const html = renderProposalPage(makeProposal())
   expect(html).toContain('id="ol-proposal-form"')
-  expect(html).toContain('action="/api/public/proposals/loc_test/marketing/sign"')
+  expect(html).toContain('action="/api/public/proposals/loc_test/marketing/test-token/sign"')
   expect(html).toContain('name="signer_name"')
   expect(html).toContain('Agree &amp; sign')
   // The decline endpoint is wired into the inline script.
-  expect(html).toContain('/api/public/proposals/loc_test/marketing/decline')
+  expect(html).toContain('/api/public/proposals/loc_test/marketing/test-token/decline')
 })
 
 test('a signed proposal shows the real signer + date and NO sign form', () => {

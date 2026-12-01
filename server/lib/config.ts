@@ -23,6 +23,7 @@ const EnvSchema = z.object({
   // when unset the federation surface is inert (503). If present in production it
   // must be long enough to resist guessing.
   FEDERATION_SERVICE_TOKEN: z.string().optional(),
+  TRUST_PROXY: z.enum(['true', 'false']).default('false').transform((value) => value === 'true'),
 })
 
 export type Config = z.infer<typeof EnvSchema>

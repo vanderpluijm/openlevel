@@ -319,4 +319,24 @@ test('GET /:id 404s for an unknown affiliate', async () => {
   expect(res.status).toBe(404)
 })
 
+test('database rejects a contact relationship that crosses locations', async () => {
+  const { db, loc } = await setup()
+  await db.query("INSERT INTO locations (id,name,slug) VALUES ('loc_other','Other','other')")
+  await db.query("INSERT INTO contacts (id,location_id,name) VALUES ('foreign_contact','loc_other','Private Name')")
+  const program = await new AffiliateProgramsRepo(db, loc).create({
+    name: 'Partners', commissionType: 'percent', commissionValue: 10, landingUrl: 'https://example.com',
+  })
+  const affiliate = await new AffiliatesRepo(db, loc).create({
+    programId: program.id, name: 'Local Partner', code: 'LOCAL',
+  })
+  await expect(
+    new AffiliateReferralsRepo(db, loc).create({
+      affiliateId: affiliate.id,
+      contactId: 'foreign_contact',
+      amountCents: 1000,
+      commissionCents: 100,
+    }),
+  ).rejects.toThrow(/contact does not belong to location/i)
+})
+
 

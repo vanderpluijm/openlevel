@@ -48,7 +48,7 @@ export class TriggerLinkClicksRepo extends LocationScopedRepo {
     return this.db.query<TriggerLinkClickWithContact>(
       `SELECT cl.id, cl.clicked_at, cl.contact_id, ct.name AS contact_name
        FROM trigger_link_clicks cl
-       LEFT JOIN contacts ct ON ct.id = cl.contact_id
+       LEFT JOIN contacts ct ON ct.id = cl.contact_id AND ct.location_id = cl.location_id
        WHERE cl.location_id = $1 AND cl.link_id = $2
        ORDER BY cl.clicked_at DESC
        LIMIT $3`,

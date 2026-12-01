@@ -1,10 +1,13 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import { renderFunnelNotFound, renderFunnelPage } from '../lib/funnel-page'
 import type { WorkflowDispatch } from '../jobs/workflow-dispatcher'
+import { publicValuesSchema } from '../lib/public-input'
+import { allowPublicWrite } from '../lib/public-rate-limit'
 import { ContactsRepo } from '../repos/contacts-repo'
 import { FunnelStepsRepo } from '../repos/funnel-steps-repo'
 import { FunnelsRepo } from '../repos/funnels-repo'
@@ -12,7 +15,7 @@ import { LocationsRepo } from '../repos/locations-repo'
 import { TimelineRepo } from '../repos/timeline-repo'
 
 const submitSchema = z.object({
-  values: z.record(z.string(), z.string()).default({}),
+  values: publicValuesSchema.default({}),
 })
 
 interface FormField {
@@ -46,8 +49,10 @@ export function publicFunnelsRoute(deps: {
   db: Database
   /** Fired after a capture so live workflows enroll the new lead. */
   dispatch?: WorkflowDispatch
+  trustProxy?: boolean
 }): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+  app.use('/:loc/:slug/:path/submit', bodyLimit({ maxSize: 64 * 1024 }))
 
   /** The location's branding color (for the CTA + accents), or undefined. */
   async function brandColor(loc: string): Promise<string | undefined> {
@@ -86,6 +91,9 @@ export function publicFunnelsRoute(deps: {
 
   app.post('/:loc/:slug/:path/submit', zValidator('json', submitSchema), async (c) => {
     const loc = c.req.param('loc')
+    if (!(await allowPublicWrite(c, deps.db, 'funnels', loc, deps.trustProxy))) {
+      return c.json({ error: 'too many submissions' }, 429)
+    }
     const slug = c.req.param('slug')
     const path = c.req.param('path')
     const { values } = c.req.valid('json')

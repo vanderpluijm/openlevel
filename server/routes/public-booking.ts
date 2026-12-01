@@ -1,5 +1,6 @@
 import { zValidator } from '@hono/zod-validator'
 import { Hono } from 'hono'
+import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
@@ -8,6 +9,7 @@ import { bookableDates, parseYmd, slotsForDate, zonedYmd } from '../lib/availabi
 import { calendarBusyFor, toConfig } from '../lib/booking-availability'
 import { renderBookingNotFound, renderBookingPage } from '../lib/booking-page'
 import { isUniqueViolation } from '../lib/db-errors'
+import { allowPublicWrite } from '../lib/public-rate-limit'
 import { AppointmentsRepo } from '../repos/appointments-repo'
 import { type Calendar, CalendarsRepo } from '../repos/calendars-repo'
 import { ContactsRepo } from '../repos/contacts-repo'
@@ -17,10 +19,10 @@ import { TimelineRepo } from '../repos/timeline-repo'
 const bookSchema = z.object({
   start: z.string().datetime(),
   end: z.string().datetime(),
-  name: z.string().trim().min(1),
+  name: z.string().trim().min(1).max(200),
   email: z.string().trim().email(),
-  phone: z.string().trim().optional().nullable(),
-  notes: z.string().trim().optional().nullable(),
+  phone: z.string().trim().max(50).optional().nullable(),
+  notes: z.string().trim().max(4_000).optional().nullable(),
 })
 
 /**
@@ -43,8 +45,10 @@ export function publicBookingRoute(deps: {
   dispatch?: WorkflowDispatch
   /** Injectable clock — defaults to wall-clock; tests pin it for determinism. */
   now?: () => Date
+  trustProxy?: boolean
 }): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
+  app.use('/:loc/:slug/book', bodyLimit({ maxSize: 64 * 1024 }))
   const clock = () => deps.now?.() ?? new Date()
 
   /** Load a booking-enabled calendar by slug, or undefined. */
@@ -98,6 +102,9 @@ export function publicBookingRoute(deps: {
   // double-book guard. Then upserts the contact and creates the appointment.
   app.post('/:loc/:slug/book', zValidator('json', bookSchema), async (c) => {
     const loc = c.req.param('loc')
+    if (!(await allowPublicWrite(c, deps.db, 'booking', loc, deps.trustProxy))) {
+      return c.json({ error: 'too many bookings' }, 429)
+    }
     const slug = c.req.param('slug')
     const input = c.req.valid('json')
     const cal = await enabledCalendar(loc, slug)

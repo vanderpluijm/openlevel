@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { AppEnv } from '../app-env'
 import type { Database } from '../db/database'
 import type { ClaudeClient } from '../jobs/agent-reply'
-import { runOperatorAssistant } from '../lib/operator-assistant'
+import { OPERATOR_MODELS, runOperatorAssistant } from '../lib/operator-assistant'
 import { confirmOperatorWrite, type SendTextFn } from '../lib/operator-tools'
 import { resolveSecret } from '../lib/vault'
 
@@ -32,7 +32,15 @@ export interface AssistantRouteDeps {
 }
 
 const turnSchema = z.object({ role: z.enum(['operator', 'assistant']), content: z.string() })
-const sendSchema = z.object({ history: z.array(turnSchema).default([]), message: z.string().min(1) })
+const modelSchema = z.union([
+  z.literal('auto'),
+  z.enum(Object.keys(OPERATOR_MODELS) as [keyof typeof OPERATOR_MODELS, ...(keyof typeof OPERATOR_MODELS)[]]),
+])
+const sendSchema = z.object({
+  history: z.array(turnSchema).default([]),
+  message: z.string().min(1),
+  model: modelSchema.default('auto'),
+})
 // The confirm body is deliberately loose: confirmOperatorWrite re-validates the
 // verb against the write allowlist and re-resolves params against the live DB, so
 // the route only has to ensure a verb is present.
@@ -44,15 +52,17 @@ export function assistantRoute(deps: AssistantRouteDeps): Hono<AppEnv> {
   app.post('/messages', zValidator('json', sendSchema), async (c) => {
     if (!deps.claude) return c.json({ error: 'assistant is not configured' }, 501)
     const loc = c.get('locationId')
-    const { history, message } = c.req.valid('json')
+    const { history, message, model } = c.req.valid('json')
     const result = await runOperatorAssistant(
       { db: deps.db, claude: deps.claude, resolveSecret: deps.resolveSecret },
       loc,
       history,
       message,
+      model,
+      c.get('operatorId'),
     )
     if (!result.ok) return c.json({ error: result.error }, result.status)
-    return c.json({ reply: result.reply, proposals: result.proposals ?? [] })
+    return c.json({ reply: result.reply, proposals: result.proposals ?? [], routing: result.routing })
   })
 
   // Perform one prepared change. No model call, so it does NOT require deps.claude.

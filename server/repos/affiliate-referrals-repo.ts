@@ -50,7 +50,7 @@ export class AffiliateReferralsRepo extends LocationScopedRepo {
     return this.db.query<AffiliateReferralWithContact>(
       `SELECT r.*, ct.name AS contact_name
        FROM affiliate_referrals r
-       LEFT JOIN contacts ct ON ct.id = r.contact_id
+       LEFT JOIN contacts ct ON ct.id = r.contact_id AND ct.location_id = r.location_id
        WHERE r.location_id = $1 AND r.affiliate_id = $2
        ORDER BY r.occurred_at DESC
        LIMIT $3`,

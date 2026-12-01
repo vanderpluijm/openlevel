@@ -48,7 +48,7 @@ export class AffiliateClicksRepo extends LocationScopedRepo {
     return this.db.query<AffiliateClickWithContact>(
       `SELECT cl.id, cl.clicked_at, cl.contact_id, ct.name AS contact_name
        FROM affiliate_clicks cl
-       LEFT JOIN contacts ct ON ct.id = cl.contact_id
+       LEFT JOIN contacts ct ON ct.id = cl.contact_id AND ct.location_id = cl.location_id
        WHERE cl.location_id = $1 AND cl.affiliate_id = $2
        ORDER BY cl.clicked_at DESC
        LIMIT $3`,

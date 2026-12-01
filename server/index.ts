@@ -14,7 +14,7 @@ import {
   startBoss,
 } from './jobs/boss'
 import type { WorkflowDispatch } from './jobs/workflow-dispatcher'
-import { createAnthropicClient } from './lib/anthropic'
+import { createOpenRouterClient } from './lib/openrouter'
 import type { sendChatwootMessage } from './lib/chatwoot-client'
 import { loadConfig } from './lib/config'
 import { notifyPush } from './lib/notify-push'
@@ -92,6 +92,8 @@ export interface AppDeps {
   sendText?: SendTextFn
   /** The hub gateway's shared bearer for /federation/*. Unset => surface is 503. */
   federationServiceToken?: string
+  /** Trust deployment-sanitized forwarding headers for per-client limits. */
+  trustProxy?: boolean
 }
 
 /**
@@ -106,24 +108,30 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   app.get('/health', (c) => c.json({ ok: true, service: 'openlevel' }))
 
-  app.route('/api/auth', authRoute({ db: deps.db, sessionSecret: deps.sessionSecret, secure: deps.secure }))
+  app.route(
+    '/api/auth',
+    authRoute({ db: deps.db, sessionSecret: deps.sessionSecret, secure: deps.secure, trustProxy: deps.trustProxy }),
+  )
   app.route(
     '/api/webhooks/chatwoot',
     chatwootWebhookRoute({ db: deps.db, webhookSecret: deps.webhookSecret, onInbound: deps.onInbound }),
   )
   // Public hosted funnel + form pages — unauthenticated, read location from the
   // URL. Mounted before the operatorAuth boundary so visitors never hit a login.
-  app.route('/api/public/f', publicFunnelsRoute({ db: deps.db, dispatch: deps.dispatch }))
-  app.route('/api/public/forms', publicFormsRoute({ db: deps.db, dispatch: deps.dispatch }))
+  app.route('/api/public/f', publicFunnelsRoute({ db: deps.db, dispatch: deps.dispatch, trustProxy: deps.trustProxy }))
+  app.route('/api/public/forms', publicFormsRoute({ db: deps.db, dispatch: deps.dispatch, trustProxy: deps.trustProxy }))
   app.route('/api/public/reviews', publicReviewsRoute({ db: deps.db }))
   app.route('/api/public/courses', publicCoursesRoute({ db: deps.db }))
   app.route('/api/public/blog', publicBlogRoute({ db: deps.db }))
   // Public hosted community space — read-only feed of published communities.
   app.route('/api/public/communities', publicCommunitiesRoute({ db: deps.db }))
-  app.route('/api/public/surveys', publicSurveysRoute({ db: deps.db, dispatch: deps.dispatch }))
+  app.route('/api/public/surveys', publicSurveysRoute({ db: deps.db, dispatch: deps.dispatch, trustProxy: deps.trustProxy }))
   // Public signable proposal pages — render, sign, decline; a signature fires the
   // proposal_signed trigger so an accepted proposal can start an automation.
-  app.route('/api/public/proposals', publicProposalsRoute({ db: deps.db, dispatch: deps.dispatch }))
+  app.route(
+    '/api/public/proposals',
+    publicProposalsRoute({ db: deps.db, linkSecret: deps.sessionSecret, dispatch: deps.dispatch }),
+  )
   // Trigger links redirect + record a click, then fire trigger_link_clicked, so
   // the public hop carries the dispatch like funnels/forms do.
   app.route('/api/public/l', publicTriggerLinksRoute({ db: deps.db, dispatch: deps.dispatch }))
@@ -132,7 +140,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route('/api/public/ref', publicAffiliatesRoute({ db: deps.db }))
   // Hosted booking pages: pick a day + time, leave details. A booking creates a
   // contact + appointment and fires appointment_booked into live automations.
-  app.route('/api/public/booking', publicBookingRoute({ db: deps.db, dispatch: deps.dispatch }))
+  app.route('/api/public/booking', publicBookingRoute({ db: deps.db, dispatch: deps.dispatch, trustProxy: deps.trustProxy }))
   // Payment-processor webhooks + the post-checkout landing page. Signature-
   // verified per location; a completed checkout marks the invoice paid.
   app.route('/api/public/pay', paymentsWebhookRoute({ db: deps.db }))
@@ -211,7 +219,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
   app.route('/api/loc/:loc/communities', communitiesRoute({ db: deps.db }))
   app.route('/api/loc/:loc/social', socialRoute({ db: deps.db }))
   app.route('/api/loc/:loc/surveys', surveysRoute({ db: deps.db }))
-  app.route('/api/loc/:loc/proposals', proposalsRoute({ db: deps.db }))
+  app.route('/api/loc/:loc/proposals', proposalsRoute({ db: deps.db, linkSecret: deps.sessionSecret }))
   app.route('/api/loc/:loc/trigger-links', triggerLinksRoute({ db: deps.db }))
   app.route('/api/loc/:loc/affiliates', affiliatesRoute({ db: deps.db }))
   // Cross-contact task worklist (the global "Tasks" page). Writes happen through
@@ -248,7 +256,7 @@ async function bootstrap() {
   const dispatch: WorkflowDispatch = (e) => enqueueWorkflowEvent(boss, e)
   // The autonomous agent books/tags through real tools; thread the dispatcher so
   // an agent-booked appointment fires appointment_booked like the public page.
-  await registerAgentReplyWorker(boss, { db, claude: createAnthropicClient(), dispatch })
+  await registerAgentReplyWorker(boss, { db, claude: createOpenRouterClient(), dispatch })
   await registerWorkflowDispatchWorker(boss, { db })
 
   const app = createApp({
@@ -256,7 +264,8 @@ async function bootstrap() {
     sessionSecret: config.SESSION_SECRET,
     webhookSecret: config.CHATWOOT_WEBHOOK_SECRET,
     secure: config.NODE_ENV === 'production',
-    claude: createAnthropicClient(),
+    trustProxy: config.TRUST_PROXY,
+    claude: createOpenRouterClient(),
     dispatch,
     // The approve-first text rail. Injected unconditionally — the env vars are the
     // deployment control, NOT a feature flag (no dormant texting toggle). When

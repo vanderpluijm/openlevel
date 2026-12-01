@@ -1,6 +1,6 @@
 import { FakeDatabase } from '../db/fake-database'
 import type { ClaudeClient, ContentBlock, CreateMessageInput } from './anthropic'
-import { OPERATOR_MODEL, runOperatorAssistant } from './operator-assistant'
+import { runOperatorAssistant } from './operator-assistant'
 
 function fakeClaude(text = 'You have 2 appointments this week.') {
   const calls: CreateMessageInput[] = []
@@ -44,7 +44,7 @@ function toolUsingClaude(toolName: string, toolInput: Record<string, unknown> = 
 
 const LOC = { id: 'locA', name: 'Alex Co', slug: 'Alex', client_slug: 'Alex', branding: {}, settings: {} }
 
-test('answers with the per-client key + the operator (Sonnet) model, persisting nothing', async () => {
+test('answers with the per-client key and records only routing audit writes', async () => {
   const db = new FakeDatabase()
   db.enqueue([LOC]) // getById
   const { client, calls } = fakeClaude()
@@ -56,12 +56,11 @@ test('answers with the per-client key + the operator (Sonnet) model, persisting 
   )
   expect(res).toMatchObject({ ok: true, status: 200 })
   expect(res.reply).toMatch(/appointments/i)
-  // per-client key + the Sonnet operator model
+  // An auto-routed lookup uses the economical lookup model.
   expect(calls[0]?.apiKey).toBe('sk-ant-test')
-  expect(calls[0]?.model).toBe(OPERATOR_MODEL)
-  // only the location was read; nothing was written
-  expect(db.calls).toHaveLength(1)
-  expect(db.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.sql))).toBe(true)
+  expect(calls[0]?.model).toBe('qwen/qwen3.7-flash')
+  expect(db.calls.filter((q) => /ai_routing_decisions/i.test(q.sql))).toHaveLength(2)
+  expect(db.calls.filter((q) => /INSERT|UPDATE|DELETE/i.test(q.sql) && !/ai_routing_decisions/i.test(q.sql))).toHaveLength(0)
 })
 
 test('the prompt is operator-trusted and approve-first, offering the read + write tools (slice-2 posture)', async () => {
@@ -120,7 +119,7 @@ test('404 when the location does not exist', async () => {
   expect(calls).toHaveLength(0)
 })
 
-test('400 when the client has no anthropic key', async () => {
+test('400 when the client has no OpenRouter key', async () => {
   const db = new FakeDatabase()
   db.enqueue([LOC])
   const { client, calls } = fakeClaude()
@@ -169,7 +168,7 @@ test('FUNCTIONAL: a real question runs a read tool and the answer is grounded in
   // Two model rounds: the tool call, then the grounded answer.
   expect(calls).toHaveLength(2)
   // Read-only throughout: a location read + a task read, and zero writes.
-  expect(db.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.sql))).toBe(true)
+  expect(db.calls.filter((q) => /INSERT|UPDATE|DELETE/i.test(q.sql) && !/ai_routing_decisions/i.test(q.sql))).toHaveLength(0)
 })
 
 test('FUNCTIONAL: a write tool_use PROPOSES the change and the engine returns it for confirmation (slice-2)', async () => {
@@ -198,6 +197,29 @@ test('FUNCTIONAL: a write tool_use PROPOSES the change and the engine returns it
   })
   expect(calls).toHaveLength(2)
   // Still NO write in the chat turn: location + contact + calendar reads only.
-  expect(db.calls.every((q) => !/INSERT|UPDATE|DELETE/i.test(q.sql))).toBe(true)
+  expect(db.calls.filter((q) => /INSERT|UPDATE|DELETE/i.test(q.sql) && !/ai_routing_decisions/i.test(q.sql))).toHaveLength(0)
+})
+
+test('automatic routing records a failed provider attempt and succeeds on fallback', async () => {
+  const db = new FakeDatabase()
+  db.enqueue([LOC])
+  const models: string[] = []
+  const client: ClaudeClient = {
+    createMessage: async (input) => {
+      models.push(input.model)
+      if (models.length === 1) throw new Error('provider unavailable')
+      return { stopReason: 'end_turn', content: [{ type: 'text', text: 'Fallback answer' }] }
+    },
+  }
+  const res = await runOperatorAssistant(
+    { db, claude: client, resolveSecret: () => 'key' },
+    'locA',
+    [],
+    'How many contacts are open?',
+  )
+  expect(res).toMatchObject({ ok: true, reply: 'Fallback answer', routing: { chosenModel: 'anthropic/claude-haiku-5.5' } })
+  expect(models).toEqual(['qwen/qwen3.7-flash', 'anthropic/claude-haiku-5.5'])
+  const finish = db.calls.findLast((call) => /UPDATE ai_routing_decisions/i.test(call.sql))
+  expect(String(finish?.params[2])).toContain('provider unavailable')
 })
 

@@ -1,9 +1,9 @@
-import { Check, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, Sparkles, X } from 'lucide-react'
 import { type KeyboardEvent, useEffect, useRef, useState } from 'react'
 import { Button } from '../../components/ui/button'
 import { Spinner } from '../../components/ui/spinner'
 import { Textarea } from '../../components/ui/textarea'
-import { ApiError, type AssistantTurn, type ProposedAction, api } from '../../lib/api'
+import { ApiError, type AssistantRouting, type AssistantTurn, type ProposedAction, api } from '../../lib/api'
 import { cn } from '../../lib/utils'
 import { useTenant } from '../../state/location'
 
@@ -21,7 +21,7 @@ import { useTenant } from '../../state/location'
 // A chat turn as the page holds it: the wire turn ({role, content}) plus, on an
 // assistant turn, any changes the assistant prepared this round. `turns` is
 // append-only, so a turn's index is a stable key for its proposals' resolution.
-type ChatTurn = AssistantTurn & { proposals?: ProposedAction[] }
+type ChatTurn = AssistantTurn & { proposals?: ProposedAction[]; routing?: AssistantRouting }
 
 // Where a single proposal stands. Absent from the map = untouched (Confirm/Skip
 // still showing). 'error' keeps the card actionable so the operator can retry.
@@ -36,6 +36,26 @@ const EXAMPLES = [
   'Add a follow-up task for one of my contacts.',
 ]
 
+const MODELS = [
+  { id: 'auto', name: 'Automatic', note: 'Audited routing' },
+  { id: 'anthropic/claude-haiku-5.5', name: 'Claude Haiku 5.5', note: 'Fast' },
+  { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5', note: 'Balanced' },
+  { id: 'anthropic/claude-opus-5.5', name: 'Claude Opus 5.5', note: 'Deep reasoning' },
+  { id: 'openai/gpt-6.2-sol', name: 'GPT-6.2 Sol', note: 'Balanced' },
+  { id: 'openai/gpt-6.2-astra', name: 'GPT-6.2 Astra', note: 'Most capable' },
+  { id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', note: 'Fast' },
+  { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro', note: 'Reasoning' },
+  { id: 'moonshotai/kimi-k3.1-pro', name: 'Kimi K3.1 Pro', note: 'Long context' },
+  { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash', note: 'Multimodal' },
+  { id: 'x-ai/grok-4.7', name: 'Grok 4.7', note: 'General' },
+  { id: 'z-ai/glm-5.3', name: 'GLM 5.3', note: 'Agentic' },
+  { id: 'z-ai/glm-5.3-flash', name: 'GLM 5.3 Flash', note: 'Fast' },
+  { id: 'qwen/qwen4-max', name: 'Qwen4 Max', note: 'Long context' },
+  { id: 'qwen/qwen3.7-flash', name: 'Qwen3.7 Flash', note: 'Low cost' },
+  { id: 'meta-llama/llama-4-maverick', name: 'Llama 4 Maverick', note: 'Open weights' },
+  { id: 'minimax/minimax-m3', name: 'MiniMax M3', note: 'Experimental' },
+] as const
+
 export function AssistantPage() {
   const { current } = useTenant()
   const loc = current?.id
@@ -45,6 +65,7 @@ export function AssistantPage() {
   const [resolved, setResolved] = useState<Record<string, Resolution>>({})
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
+  const [model, setModel] = useState<(typeof MODELS)[number]['id']>('auto')
   const [error, setError] = useState<string | null>(null)
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -73,10 +94,10 @@ export function AssistantPage() {
     setError(null)
     setSending(true)
     try {
-      const { reply, proposals } = await api.assistantSend(loc, history, message)
+      const { reply, proposals, routing } = await api.assistantSend(loc, history, message, model)
       setTurns((prev) => [
         ...prev,
-        { role: 'assistant', content: reply, proposals: proposals.length ? proposals : undefined },
+        { role: 'assistant', content: reply, proposals: proposals.length ? proposals : undefined, routing },
       ])
     } catch (err) {
       // Leave the operator's message in place so they can simply retry. 501 means
@@ -144,6 +165,23 @@ export function AssistantPage() {
             </p>
           </div>
         </div>
+        <div className="flex items-center gap-2">
+          <label className="relative">
+            <span className="sr-only">Model</span>
+            <select
+              value={model}
+              onChange={(event) => setModel(event.target.value as typeof model)}
+              disabled={sending}
+              className="h-8 appearance-none rounded-lg border border-slate-200 bg-white py-1 pl-2.5 pr-8 text-xs font-medium text-slate-700 shadow-sm outline-none transition-colors hover:border-slate-300 focus:border-brand-400 focus:ring-2 focus:ring-brand-100 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {MODELS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name} · {option.note}
+                </option>
+              ))}
+            </select>
+            <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          </label>
         {!empty ? (
           <Button
             variant="ghost"
@@ -158,6 +196,7 @@ export function AssistantPage() {
             New chat
           </Button>
         ) : null}
+        </div>
       </header>
 
       <div className="ol-scroll min-h-0 flex-1 overflow-y-auto bg-slate-50 px-4 py-5">
@@ -168,6 +207,11 @@ export function AssistantPage() {
             turns.map((turn, i) => (
               <div key={i} className="flex flex-col gap-2">
                 <Bubble role={turn.role} content={turn.content} />
+                {turn.routing ? (
+                  <p className="px-1 text-[11px] text-slate-400">
+                    {turn.routing.chosenModel} · {turn.routing.taskClass} · {turn.routing.policyVersion}
+                  </p>
+                ) : null}
                 {turn.proposals?.map((p, j) => {
                   const key = `${i}-${j}`
                   return (
